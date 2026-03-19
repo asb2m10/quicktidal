@@ -105,6 +105,8 @@ class Editor(App):
         try:
             self.ghci = await asyncio.create_subprocess_exec(
                 "ghci",
+                "-ghci-script",
+                "exampleBoot.hs",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
