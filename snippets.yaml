@@ -1,0 +1,7 @@
+snippets:
+  - name: Chord progression
+    code: |
+      d1 $ slow 2 $ n "c'maj7 e'min7 a'min7 d'maj7" # chord progression
+  - name: Arpeggio
+    code: |
+      d1 $ arp "up" $ n "c'min"

@@ -2,19 +2,24 @@
 Mainly an example used to show how it can be further extended with header, footer and opening files through the command palette.
 """
 
+from datetime import datetime
+
 import asyncio
 from argparse import ArgumentParser
 from functools import partial
 from pathlib import Path
 from typing import Iterable, cast
 from textual import screen
+import yaml
 import tree_sitter_haskell
 from tree_sitter import Language
-from textual.app import App, SystemCommand
+from textual.app import App, SystemCommand, get_system_commands_provider
 from textual.widgets import TextArea, Log, Header, Footer
 from textual.containers import Horizontal
-from textual.command import Provider, Hit
+from textual.command import Provider, Hit, DiscoveryHit
+from textual.command import CommandPalette
 from textual.binding import Binding
+
 
 HASKELL_LANGUAGE = Language(tree_sitter_haskell.language())
 HASKELL_HIGHLIGHTS = """
@@ -50,6 +55,7 @@ class Commands(Provider):
 
     async def search(self, query):
         matcher = self.matcher(query)
+
         for path in self.read_files():
             command = f"open {path}"
             score = matcher.match(command)
@@ -59,6 +65,39 @@ class Commands(Provider):
                     matcher.highlight(command),
                     partial(self.app.edit_file, path),
                     help="Open file in editor",
+                )
+
+
+SNIPPETS_FILE = Path("snippets.yaml")
+
+
+class SnippetProvider(Provider):
+    def load_snippets(self):
+        if not SNIPPETS_FILE.exists():
+            return []
+        data = yaml.safe_load(SNIPPETS_FILE.read_text())
+        return data.get("snippets", [])
+
+    async def discover(self):
+        for snippet in self.load_snippets():
+            name = snippet.get("name", "")
+            yield DiscoveryHit(
+                name,
+                partial(self.app.insert_snippet, snippet["code"]),
+                help=snippet["code"].strip(),
+            )
+
+    async def search(self, query):
+        matcher = self.matcher(query)
+        for snippet in self.load_snippets():
+            name = snippet.get("name", "")
+            score = matcher.match(name)
+            if score > 0:
+                yield Hit(
+                    score,
+                    matcher.highlight(name),
+                    partial(self.app.insert_snippet, snippet["code"]),
+                    help=snippet["code"].strip(),
                 )
 
 
@@ -72,7 +111,7 @@ class Editor(App):
     }
     """
 
-    # COMMANDS = {Commands}
+    COMMANDS = {get_system_commands_provider, Commands}
 
     BINDINGS = [
         Binding("ctrl+s", "save_file", "save current file"),
@@ -83,7 +122,7 @@ class Editor(App):
 
     def __init__(self, file=None):
         super().__init__()
-        self.folder = "."
+        self.folder = Path(".")
         self.file = file
         self.ghci = None
 
@@ -140,9 +179,16 @@ class Editor(App):
         text_editor.read_only = False
         text_editor.focus()
 
+    def get_system_commands(self, screen):
+        yield from super().get_system_commands(screen)
+        yield SystemCommand("Hush", "Send hush to GHCi", self.action_hush)
+        yield SystemCommand("Snippets", "Insert a snippet at cursor", self.action_snippets)
+
     async def action_quit(self):
         if self.ghci and self.ghci.returncode is None:
             self.ghci.terminate()
+        if self.file and self.file.exists() and self.file.stat().st_size == 0:
+            self.file.unlink()
         await super().action_quit()
 
     async def action_send_to_ghci(self):
@@ -150,12 +196,44 @@ class Editor(App):
             return
         editor = cast(TextArea, self.query_one("#editor"))
         selected = editor.selected_text
+
+        if not selected:
+            lines = editor.text.splitlines()
+            cursor_row, _ = editor.cursor_location
+
+            # Walk up to find the first line with content at column 0
+            start = cursor_row
+            while start > 0 and (not lines[start] or lines[start][0].isspace()):
+                start -= 1
+
+            # Walk down from start+1 until the next line with content at column 0
+            end = start + 1
+            while end < len(lines) and (not lines[end] or lines[end][0].isspace()):
+                end += 1
+
+            selected = "\n".join(lines[start:end])
+
         if not selected:
             return
         log = self.query_one("#log", Log)
         log.write_line(f">> {selected}")
         self.ghci.stdin.write((selected + "\n").encode())
         await self.ghci.stdin.drain()
+
+    async def action_hush(self):
+        if self.ghci is None or self.ghci.returncode is not None:
+            return
+        log = self.query_one("#log", Log)
+        log.write_line(">> hush")
+        self.ghci.stdin.write(b"hush\n")
+        await self.ghci.stdin.drain()
+
+    def action_snippets(self):
+        self.push_screen(CommandPalette(providers=[SnippetProvider]))
+
+    def insert_snippet(self, code):
+        editor = cast(TextArea, self.query_one("#editor"))
+        editor.insert(code)
 
     def action_save_file(self):
         if self.file is None:
@@ -171,7 +249,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     file: Path = args.file
 
-    assert file.exists()
+    if file is None or not file.exists():
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        file = Path(f"session_{timestamp}.tidal")
+        file.touch()
 
     app = Editor(file)
     app.run()

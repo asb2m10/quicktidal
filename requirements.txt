@@ -1,3 +1,4 @@
 textual[syntax]
 textual-dev
 tree-sitter-haskell
+pyyaml
